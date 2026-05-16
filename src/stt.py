@@ -2,12 +2,17 @@
 RoboCop Speech-to-Text
 
 Handles mic recording, silence detection, and Whisper transcription.
+Supports both arecord (legacy) and PyAudio recording.
 """
 
 import subprocess
 import struct
+import wave
 import tempfile
 import os
+
+import pyaudio
+import numpy as np
 
 from config import (
     SAMPLE_RATE, RECORD_SECONDS, CHANNELS,
@@ -17,6 +22,8 @@ from config import (
 
 _whisper_model = None
 _mic_device = None
+
+CHUNK_SAMPLES = 1024
 
 
 def init():
@@ -35,8 +42,44 @@ def init():
     print('Whisper ready.')
 
 
+def record_pyaudio(seconds=RECORD_SECONDS):
+    """Record audio via PyAudio and return the file path.
+
+    Uses the default input device (which PyAudio picks up from the
+    ALSA/PipeWire config). Caller is responsible for deleting the file.
+    """
+    audio = pyaudio.PyAudio()
+    stream = audio.open(
+        format=pyaudio.paInt16,
+        channels=CHANNELS,
+        rate=SAMPLE_RATE,
+        input=True,
+        frames_per_buffer=CHUNK_SAMPLES,
+    )
+
+    frames = []
+    for _ in range(0, int(SAMPLE_RATE / CHUNK_SAMPLES * seconds)):
+        data = stream.read(CHUNK_SAMPLES, exception_on_overflow=False)
+        frames.append(data)
+
+    stream.stop_stream()
+    stream.close()
+    audio.terminate()
+
+    tmp = tempfile.NamedTemporaryFile(suffix='.wav', delete=False)
+    tmp.close()
+
+    with wave.open(tmp.name, 'wb') as wf:
+        wf.setnchannels(CHANNELS)
+        wf.setsampwidth(2)  # 16-bit
+        wf.setframerate(SAMPLE_RATE)
+        wf.writeframes(b''.join(frames))
+
+    return tmp.name
+
+
 def record(seconds=RECORD_SECONDS):
-    """Record audio from the ReSpeaker and return the file path.
+    """Record audio from the ReSpeaker via arecord and return the file path.
 
     Caller is responsible for deleting the file when done.
     """
@@ -59,18 +102,14 @@ def is_speech(filepath):
     Whisper hallucinates on near-silence — it'll confidently transcribe
     "You" or "Thank you" from pure noise. Checking energy first avoids
     wasting time on empty audio and prevents ghost transcriptions.
-
-    Returns True if the audio is loud enough to be speech.
     """
     with open(filepath, 'rb') as f:
-        # Skip the 44-byte WAV header
         f.seek(44)
         raw = f.read()
 
     if len(raw) < 2:
         return False
 
-    # Unpack 16-bit signed samples and compute RMS
     n_samples = len(raw) // 2
     samples = struct.unpack(f'<{n_samples}h', raw[:n_samples * 2])
     rms = (sum(s * s for s in samples) / n_samples) ** 0.5
@@ -79,21 +118,17 @@ def is_speech(filepath):
 
 
 def transcribe(filepath):
-    """Transcribe an audio file using Whisper.
-
-    Returns the transcribed text, or empty string if nothing was said.
-    """
+    """Transcribe an audio file using Whisper."""
     segments, _ = _whisper_model.transcribe(filepath)
     return ' '.join(seg.text for seg in segments).strip()
 
 
 def listen():
-    """Record audio, check for speech, and transcribe if present.
+    """Record audio, check for speech, and transcribe.
 
     Returns the transcribed text, or None if silence was detected.
-    This is the main entry point for the agent loop.
     """
-    audio_path = record()
+    audio_path = record_pyaudio()
     try:
         if not is_speech(audio_path):
             return None
