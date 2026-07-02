@@ -29,6 +29,7 @@ def init():
             'model': OLLAMA_MODEL,
             'prompt': 'Hi',
             'stream': False,
+            'keep_alive': -1,
             'options': {'num_predict': 1}
         }, timeout=60)
         r.raise_for_status()
@@ -62,6 +63,7 @@ def ask(user_message):
             'model': OLLAMA_MODEL,
             'prompt': prompt,
             'stream': False,
+            'keep_alive': -1,
             'options': {
                 'temperature': 0.7,
                 'num_predict': 100,

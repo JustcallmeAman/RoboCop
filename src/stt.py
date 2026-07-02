@@ -22,8 +22,23 @@ from config import (
 
 _whisper_model = None
 _mic_device = None
+_pyaudio_device_index = None
 
 CHUNK_SAMPLES = 1024
+
+
+def _find_respeaker_index():
+    """Find the PyAudio device index for the ReSpeaker mic array."""
+    p = pyaudio.PyAudio()
+    try:
+        for i in range(p.get_device_count()):
+            info = p.get_device_info_by_index(i)
+            name = info.get('name', '').lower()
+            if info['maxInputChannels'] > 0 and ('xvf3800' in name or 'respeaker' in name):
+                return i
+    finally:
+        p.terminate()
+    return None
 
 
 def init():
@@ -32,9 +47,10 @@ def init():
     Call this AFTER warming up Ollama — on the Jetson, Ollama needs to
     grab its contiguous GPU memory block before other models load.
     """
-    global _whisper_model, _mic_device
+    global _whisper_model, _mic_device, _pyaudio_device_index
 
     _mic_device = detect_mic_device()
+    _pyaudio_device_index = _find_respeaker_index()
 
     print('Loading Whisper model...')
     from faster_whisper import WhisperModel
@@ -54,6 +70,7 @@ def record_pyaudio(seconds=RECORD_SECONDS):
         channels=CHANNELS,
         rate=SAMPLE_RATE,
         input=True,
+        input_device_index=_pyaudio_device_index,
         frames_per_buffer=CHUNK_SAMPLES,
     )
 
